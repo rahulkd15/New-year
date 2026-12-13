@@ -1,0 +1,69 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isUser(uid) { return signedIn() && request.auth.uid == uid; }
+    function isStr(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+
+    // ───────────── users/{uid}: private profile, owner only ─────────────
+    match /users/{uid} {
+      function validProfile() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt', 'lastLoginAt'])
+          && d.uid == uid
+          && isStr(d.displayName, 1, 60)
+          && (d.photoURL == null || isStr(d.photoURL, 0, 2048));
+      }
+      allow read: if isUser(uid);
+      allow create: if isUser(uid) && validProfile()
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.createdAt == request.time;
+      allow update: if isUser(uid) && validProfile()
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isUser(uid);
+    }
+
+    // ───────────── projects/{id}: private editing data, owner only ─────────────
+    match /projects/{id} {
+      function validProject() {
+        let d = request.resource.data;
+        return d.ownerId == request.auth.uid
+          && isStr(d.projectName, 1, 80)
+          && d.status in ['draft', 'published']
+          && d.pages is list && d.pages.size() >= 1 && d.pages.size() <= 20;
+      }
+      allow read: if signedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if signedIn() && validProject();
+      allow update: if signedIn() && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && validProject();
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+    }
+
+    // ───────────── published/{slug}: sanitized public snapshot ─────────────
+    // Anyone may GET one document if they know its slug. Nobody can enumerate
+    // the collection, except an owner listing their OWN docs (query must filter
+    // by ownerId == uid; this is what account deletion uses).
+    match /published/{slug} {
+      function validSnapshot() {
+        let d = request.resource.data;
+        return slug.matches('^[A-Za-z0-9]{10,24}$')
+          && d.keys().hasOnly(['ownerId', 'title', 'recipientName', 'senderName', 'themeId',
+                               'pages', 'designSettings', 'publishedAt', 'updatedAt'])
+          && d.ownerId == request.auth.uid
+          && d.pages is list && d.pages.size() >= 1 && d.pages.size() <= 20;
+      }
+      allow get: if true;
+      allow list: if signedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if signedIn() && validSnapshot();
+      allow update: if signedIn() && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && validSnapshot();
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+    }
+
+    // Everything else is denied by default.
+  }
+}
